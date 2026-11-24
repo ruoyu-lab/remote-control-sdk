@@ -4,6 +4,8 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <atomic>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -97,7 +99,21 @@ rcs_cursor_type standardType(uint64_t hash, double scale) {
     return found == table.end() ? RCS_CURSOR_CUSTOM : found->second;
 }
 
+// When the injector last put a key down (steady clock, nanoseconds).
+std::atomic<int64_t> injectedKeyDown{std::numeric_limits<int64_t>::min() / 2};
+
+double secondsSinceInjectedKeyDown() {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return double(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - injectedKeyDown.load()) / 1e9;
+}
+
 } // namespace
+
+void CursorTracker::keyInjected() noexcept {
+    injectedKeyDown = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+}
 
 void CursorTracker::poll(CGRect bounds, CGDirectDisplayID display) {
     @autoreleasepool {
@@ -114,13 +130,17 @@ void CursorTracker::poll(CGRect bounds, CGDirectDisplayID display) {
         const bool shown = CGCursorIsVisible();
 #pragma clang diagnostic pop
         // macOS also hides it while one types, until the mouse moves, and says
-        // the same. Only a real mouse brings it back, never a move a viewer
-        // sends, so the viewer would lose its pointer for good. Hidden as a key
-        // went down (typed here or sent) counts as shown; applications hide it
-        // later than that (a video after the mouse rests, a game as it starts).
+        // the same. The injector's moves carry their motion and bring it back
+        // as the mouse does, but until the viewer moves it the viewer would
+        // lose its pointer. Hidden as a key went down (typed here or sent)
+        // counts as shown; applications hide it later than that (a video after
+        // the mouse rests, a game as it starts). The system's count leaves
+        // posted keys out, so the injector's own are counted apart.
         if (shown_ && !shown) {
-            hiddenByTyping_ =
-                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown) < 0.25;
+            const double typed = std::min(
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown),
+                secondsSinceInjectedKeyDown());
+            hiddenByTyping_ = typed < 0.25;
         }
         hiddenByTyping_ = hiddenByTyping_ && !shown;
         shown_ = shown;

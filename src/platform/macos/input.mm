@@ -17,6 +17,7 @@
 // window, that window is the application's frontmost; media keys and the
 // system's shortcuts (keys::macBeyondConfinement) are refused.
 #include "platform/keys.hpp"
+#include "platform/macos/cursor_tracker.hpp"
 #include "platform/macos/window_server.hpp"
 #include "platform/platform.hpp"
 
@@ -185,6 +186,9 @@ class CoreGraphicsInjector final : public InputInjector {
                 }
             }
             CGEventSetFlags(event, (CGEventGetFlags(event) & ~heldFlags) | own | modifiers());
+            if (type == kCGEventKeyDown) {
+                mac::CursorTracker::keyInjected();
+            }
             CGEventPost(kCGHIDEventTap, event);
             CFRelease(event);
         }
@@ -259,6 +263,7 @@ class CoreGraphicsInjector final : public InputInjector {
         }
         if (character == '\t' || character == '\n') {
             const CGKeyCode code = character == '\t' ? 0x30 : 0x24; // kVK_Tab, kVK_Return.
+            mac::CursorTracker::keyInjected();
             for (const bool down : {true, false}) {
                 if (CGEventRef event = CGEventCreateKeyboardEvent(source_, code, down)) {
                     CGEventSetFlags(event, 0);
@@ -277,6 +282,7 @@ class CoreGraphicsInjector final : public InputInjector {
         } else {
             units[0] = UniChar(character);
         }
+        mac::CursorTracker::keyInjected();
         for (const bool down : {true, false}) {
             if (CGEventRef event = CGEventCreateKeyboardEvent(source_, 0, down)) {
                 CGEventKeyboardSetUnicodeString(event, count, units);
@@ -495,6 +501,7 @@ class CoreGraphicsInjector final : public InputInjector {
             // A window that does not show takes no input; a display that is gone takes none either.
             return !e.stream && target_.source == RCS_CAPTURE_WINDOW ? RCS_ERROR_INVALID_STATE : RCS_ERROR_UNSUPPORTED;
         }
+        const CGPoint from = point_;
         point_ = {bounds->origin.x + e.x / 65535.0 * (bounds->size.width - 1),
                   bounds->origin.y + e.y / 65535.0 * (bounds->size.height - 1)};
         if (confined(e.stream) && press && !(e.type == RCS_INPUT_BUTTON && buttons_[e.code - 1])) {
@@ -540,7 +547,19 @@ class CoreGraphicsInjector final : public InputInjector {
             post(event);
             return RCS_OK;
         }
-        post(moveEvent(point_));
+        // With the motion in pixels, as the mouse's own moves carry: macOS
+        // shows the pointer it hid while one typed only on a move that has it.
+        CGEventRef event = moveEvent(point_);
+        if (event) {
+            const double scale = mac::pixelsPerPoint(display_);
+            const auto motion = [scale](double by) { // At least a pixel each way it went.
+                const double pixels = std::round(by * scale);
+                return int64_t(by > 0 ? std::max(1.0, pixels) : by < 0 ? std::min(-1.0, pixels) : 0.0);
+            };
+            CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, motion(point_.x - from.x));
+            CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, motion(point_.y - from.y));
+        }
+        post(event);
         return RCS_OK;
     }
 

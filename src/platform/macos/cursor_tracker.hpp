@@ -20,6 +20,10 @@ public:
     void poll(CGRect area, CGDirectDisplayID display);
     const CursorState& state() const noexcept { return state_; }
 
+    // A key went down from the injector (InputInjector): the system's own
+    // count of when one did leaves posted keys out.
+    static void keyInjected() noexcept;
+
 private:
     void readImage(CGDirectDisplayID display);
 
