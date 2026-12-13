@@ -126,18 +126,24 @@ protocol::CodecOffer offerOf(const SessionConfig& config, const agent::Machine& 
 rcs_peer_info peerOf(const protocol::CodecOffer& offer, const std::optional<crypto::PublicKey>& key) noexcept;
 
 // View: sends this end's offer and settings, and returns the sharer's offer,
-// which must be its first message after the admission's (protocol::Admission,
+// which must be its first control message after the admission's (protocol::Admission,
 // each answered; `waiting` hears of the first, with the time the sharer's host
 // has, and of the end of the wait); a sharer that refused this end (an
 // untrusted device key, its host's decision, no room: protocol::Refused)
-// fails it with its result.
+// fails it with its result. The sharer's pictures, sound and data go in
+// streams of their own (protocol::Connection::send) and may overtake an offer
+// that was lost and sent again: `early` has them, in order, to be handled first.
+struct SharerHello {
+    protocol::CodecOffer offer;
+    std::vector<protocol::Message> early;
+};
 struct AdmissionWatch {
     std::function<void(uint32_t timeoutMs)> waiting;
     std::function<void()> admitted;
     std::function<void(rcs_result result, const std::string& reason)> refused;
 };
-protocol::CodecOffer exchangeOffers(protocol::Connection& connection, const protocol::CodecOffer& offer,
-                                    const protocol::ViewerSettings& settings, const AdmissionWatch& watch);
+SharerHello exchangeOffers(protocol::Connection& connection, const protocol::CodecOffer& offer,
+                           const protocol::ViewerSettings& settings, const AdmissionWatch& watch);
 
 // (1u << codec) bits of `codecs`, and the codecs of such a mask.
 uint32_t codecMask(std::span<const rcs_codec> codecs) noexcept;

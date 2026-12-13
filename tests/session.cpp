@@ -6744,6 +6744,39 @@ std::vector<rcs_event> eventsOf(EventLog& log, rcs_event_type type, rcs_viewer_i
     return events;
 }
 
+// Viewers join over a path that loses a third of the datagrams: the sharer's
+// codec offer comes after a resend, and the pictures and data sent right after
+// it, which go in streams of their own, come before it. None fails the join,
+// and reliable data is not lost.
+void joinOvertaken(const uint8_t (&key)[32]) {
+    rcsdk::Session share(config(RCS_ROLE_SHARE, 47999, key).setTransport(RCS_TRANSPORT_UDP).setKeepListening(true));
+    rcsdk::test::ShapingProxy proxy(rcsdk::transport::Endpoint::parse("127.0.0.1", 47999));
+    proxy.lossPermille = 300;
+    proxy.delayMs = 20;
+    CHECK(share.start() == RCS_OK);
+    CHECK(waitFor([&] { return share.state() == RCS_STATE_LISTENING; }));
+    int failed = 0;
+    for (int i = 0; i < 40; ++i) {
+        TestViewer viewer(config(RCS_ROLE_VIEW, proxy.address().port(), key).setTransport(RCS_TRANSPORT_UDP));
+        CHECK(viewer.session->start() == RCS_OK);
+        CHECK(waitFor([&] { return !share.viewers().empty(); }, 10s));
+        CHECK(share.sendData(1, "welcome") == RCS_OK);
+        const bool joined = waitFor([&] { return viewer.session->state() == RCS_STATE_FAILED ||
+                                                 (viewer.frames >= 1 && !viewer.received().empty()); }, 10s) &&
+                            viewer.session->state() != RCS_STATE_FAILED;
+        if (!joined) {
+            ++failed;
+            std::printf("join %d: %s\n", i, viewer.session->failure().message.c_str());
+        } else {
+            CHECK(viewer.received() == std::vector<std::string>{"welcome"});
+        }
+        viewer.session->stop();
+        CHECK(waitFor([&] { return share.viewers().empty() && share.state() == RCS_STATE_LISTENING; }, 15s));
+    }
+    std::printf("join overtaken: %d of 40 joins failed\n", failed);
+    CHECK(failed == 0);
+}
+
 // The host decides later (RCS_ADMIT_LATER). Over TCP and UDP two viewers wait
 // longer than a silent connection lasts, connected, without pictures and
 // holding their places; they are decided in the other order, one refused with
@@ -14413,6 +14446,7 @@ const std::vector<Scenario>& scenarios() {
         {"viewer_control", viewerControl, true, {"control: Remote control granted to viewer 1"}},
         {"viewers_busy", viewersBusy, true, {"session: Refused a viewer (The sharer cannot take this viewer now)"}},
         {"admission", admission, true, {"session: Viewer 1 waits for the host's decision"}},
+        {"join_overtaken", joinOvertaken, true},
         {"parity", parity, true},
         {"lost_pictures", lostPictures, true},
         {"viewer_audio", viewerAudio, true},

@@ -321,11 +321,41 @@ rcs_peer_info peerOf(const protocol::CodecOffer& offer, const std::optional<cryp
     return peer;
 }
 
-protocol::CodecOffer exchangeOffers(protocol::Connection& connection, const protocol::CodecOffer& offer,
-                                    const protocol::ViewerSettings& settings, const AdmissionWatch& watch) {
+namespace {
+
+// Whether a message may overtake the control messages sent before it
+// (protocol::Connection::send).
+bool overtakes(const protocol::Message& message) noexcept {
+    return std::holds_alternative<EncodedPacket>(message) || std::holds_alternative<protocol::VideoMissing>(message) ||
+           std::holds_alternative<protocol::StreamGap>(message) || std::holds_alternative<AudioPacket>(message) ||
+           std::holds_alternative<protocol::DataPart>(message) ||
+           std::holds_alternative<protocol::DataDatagram>(message);
+}
+
+} // namespace
+
+SharerHello exchangeOffers(protocol::Connection& connection, const protocol::CodecOffer& offer,
+                           const protocol::ViewerSettings& settings, const AdmissionWatch& watch) {
+    constexpr uint64_t mostEarlyBytes = 32u << 20; // As a connection holds for a session that falls behind.
+    SharerHello hello;
+    uint64_t earlySince = 0;
+    const auto receive = [&] {
+        for (;;) {
+            auto message = connection.receive();
+            if (!overtakes(message)) {
+                return message;
+            }
+            if (hello.early.empty()) {
+                earlySince = connection.bytesTransferred();
+            } else if (connection.bytesTransferred() - earlySince > mostEarlyBytes) {
+                fail(RCS_ERROR_PROTOCOL, "The sharer sends pictures, sound or data but no codec offer");
+            }
+            hello.early.push_back(std::move(message));
+        }
+    };
     connection.send(offer);
     connection.send(settings);
-    auto message = connection.receive();
+    auto message = receive();
     bool waited = false;
     while (const auto* admission = std::get_if<protocol::Admission>(&message)) {
         if (!waited) {
@@ -334,7 +364,7 @@ protocol::CodecOffer exchangeOffers(protocol::Connection& connection, const prot
             watch.waiting(admission->remainingMs);
         }
         connection.send(protocol::Admission{});
-        message = connection.receive();
+        message = receive();
     }
     if (const auto* refused = std::get_if<protocol::Refused>(&message)) {
         if (waited) {
@@ -349,7 +379,8 @@ protocol::CodecOffer exchangeOffers(protocol::Connection& connection, const prot
     if (!peer) {
         fail(RCS_ERROR_PROTOCOL, "The sharer did not start with a codec offer");
     }
-    return std::move(*peer);
+    hello.offer = std::move(*peer);
+    return hello;
 }
 
 std::vector<rcs_codec> codecsOf(uint32_t mask) {

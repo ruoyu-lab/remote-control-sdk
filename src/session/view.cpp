@@ -179,11 +179,13 @@ public:
     // `voice`: this end's sound to the sharer, planned with the sharer's
     // `sharerOffer` and again when the sharer sends another. `streamStarts`:
     // a stream is announced, before any of its packets (on this thread).
+    // `early`: what came before the sharer's offer (exchangeOffers), handled first.
     SharerMessages(Session& session, Connection& connection, PacketQueues& packets, Failures& failures,
                    const protocol::CodecOffer& offer, SoundIn& audio, SoundOut& voice,
-                   const protocol::CodecOffer& sharerOffer, std::function<void(uint32_t)> streamStarts)
+                   const protocol::CodecOffer& sharerOffer, std::vector<protocol::Message> early,
+                   std::function<void(uint32_t)> streamStarts)
         : session_(session), connection_(connection), packets_(packets), failures_(failures),
-          streamStarts_(std::move(streamStarts)), audio_(audio), voice_(voice),
+          early_(std::move(early)), streamStarts_(std::move(streamStarts)), audio_(audio), voice_(voice),
           sharerReceives_(sharerOffer.receivesAudio), sharerCodecs_(sharerOffer.receiveAudio), cursor_(session) {
         offered(offer);
         applySound();
@@ -215,6 +217,9 @@ public:
 private:
     void run() noexcept {
         try {
+            for (auto& message : std::exchange(early_, {})) {
+                handle(std::move(message));
+            }
             while (!session_.cancelled()) {
                 handle(connection_.receive());
             }
@@ -314,6 +319,7 @@ private:
     Connection& connection_;
     PacketQueues& packets_;
     Failures& failures_;
+    std::vector<protocol::Message> early_; // run()'s.
     const std::function<void(uint32_t)> streamStarts_;
     std::array<std::atomic<uint32_t>, 32> offered_{}; // By codec: (1u << rcs_picture_format) bits.
     SoundIn& audio_;
@@ -666,13 +672,14 @@ void runView(Session& session) {
     const LiveConfig settings = session.liveConfig();
     const SessionConfig& live = *settings;
     const auto offer = offerOf(live);
-    const auto sharerOffer = exchangeOffers(
+    auto sharerHello = exchangeOffers(
         *connection, offer, viewerSettings(live, session.paused()),
         {[&](uint32_t timeoutMs) { session.admission(RCS_ADMISSION_WAITING, 0, timeoutMs); },
          [&] { session.admission(RCS_ADMISSION_ADMITTED, 0); },
          [&](rcs_result result, const std::string& reason) {
              session.admission(RCS_ADMISSION_REFUSED, 0, 0, result, reason);
          }});
+    const auto& sharerOffer = sharerHello.offer;
     session.setPeer(peerOf(sharerOffer, connection->peerKey()));
     // This end's modules go first (the sharer answers with its own), and none
     // is active with the sharer once the connection ended: after its threads.
@@ -726,7 +733,8 @@ void runView(Session& session) {
                 std::make_unique<StreamDecoding>(session, stream, *packets[stream], failures, codec, settingsSent);
         }
     };
-    SharerMessages reader(session, *connection, packets, failures, offer, sound, voice, sharerOffer, streamStarts);
+    SharerMessages reader(session, *connection, packets, failures, offer, sound, voice, sharerOffer,
+                          std::move(sharerHello.early), streamStarts);
     ViewerSender sender(session, *connection, packets, failures, reader, sound, offer, settingsSent);
     DataSender data(session, *connection, session.dataQueue(), cancelled, [&session] { session.cancel(); });
 

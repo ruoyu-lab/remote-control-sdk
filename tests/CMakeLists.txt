@@ -183,7 +183,7 @@ set(rcsdk_session_scenarios
     machine restart capture_interruption identity pin callback_lifecycle host_datagram host_stream host_keep_listening
     host_listen_after_refusals picture_formats hardware_first
     host_reconnect host_backpressure host_errors host_inline host_device session_logs viewers_tcp viewers_udp
-    viewers_p2p viewers_relay viewer_control viewers_busy admission parity lost_pictures viewer_audio streams pausing
+    viewers_p2p viewers_relay viewer_control viewers_busy admission join_overtaken parity lost_pictures viewer_audio streams pausing
     viewers_rate viewers_join_storm viewers_lossy viewers_quorum viewers_codecs viewers_encodings viewers_layers
     failures migration
     path_hold path_hold_expired host_restart host_viewers forwarder forwarder_refusals forwarder_moves
